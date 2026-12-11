@@ -251,7 +251,7 @@ void LanaiMemAluCombinerImpl::insertMergedInstruction(
   // Build and insert new machine instruction
   MachineInstrBuilder InstrBuilder =
       BuildMI(*BB, MemInstr, MemInstr->getDebugLoc(), TII->get(NewOpc));
-  InstrBuilder.addReg(Dest.getReg(), getDefRegState(true));
+  InstrBuilder.addReg(Dest.getReg(), getDefRegState(Dest.isDef()));
   InstrBuilder.addReg(Base.getReg(), getKillRegState(true));
 
   // Add offset to machine instruction
@@ -270,13 +270,16 @@ void LanaiMemAluCombinerImpl::insertMergedInstruction(
   else
     InstrBuilder.addImm(LPAC::makePostOp(AluOpcode));
 
+  // Record that the pre-/post-op load or store modifies the base register.
+  InstrBuilder.addReg(Base.getReg(), RegState::ImplicitDefine);
+
   // Transfer memory operands.
   InstrBuilder.setMemRefs(MemInstr->memoperands());
 }
 
 // Function determines if ALU operation (in alu_iter) can be combined with
 // a load/store with base and offset.
-bool isSuitableAluInstr(bool IsSpls, const MbbIterator &AluIter,
+bool isSuitableAluInstr(bool IsSpls, bool Before, const MbbIterator &AluIter,
                         const MachineOperand &Base,
                         const MachineOperand &Offset) {
   // ALU operations have 3 operands
@@ -301,17 +304,16 @@ bool isSuitableAluInstr(bool IsSpls, const MbbIterator &AluIter,
     if (Offset.isReg() && Offset.getReg() == Lanai::R0)
       return true;
 
-    if (Offset.isImm() &&
-        ((Offset.getImm() == 0 &&
-          // Check that the Op2 would fit in the immediate field of the
-          // memory operation.
-          ((IsSpls && isInt<10>(Op2.getImm())) ||
-           (!IsSpls && isInt<16>(Op2.getImm())))) ||
-         Offset.getImm() == Op2.getImm()))
+    if (Offset.isImm() && ((Offset.getImm() == 0 &&
+                            // Check that the Op2 would fit in the immediate
+                            // field of the memory operation.
+                            ((IsSpls && isInt<10>(Op2.getImm())) ||
+                             (!IsSpls && isInt<16>(Op2.getImm())))) ||
+                           (!Before && Offset.getImm() == Op2.getImm())))
       return true;
   } else if (Op2.isReg()) {
     // The Offset and 2nd operand are both registers and equal
-    if (Offset.isReg() && Op2.getReg() == Offset.getReg())
+    if (!Before && Offset.isReg() && Op2.getReg() == Offset.getReg())
       return true;
   } else
     // Only consider operations with register or immediate values
@@ -339,7 +341,7 @@ MbbIterator LanaiMemAluCombinerImpl::findClosestSuitableAluInstr(
     if (First->isDebugInstr())
       continue;
 
-    if (isSuitableAluInstr(IsSpls, First, *Base, *Offset)) {
+    if (isSuitableAluInstr(IsSpls, Decrement, First, *Base, *Offset)) {
       return First;
     }
 
@@ -371,7 +373,9 @@ bool LanaiMemAluCombinerImpl::combineMemAluInBasicBlock(MachineBasicBlock *BB) {
 
       // Skip memory operations that already modify the base register or if
       // the destination and base register are the same
-      if (!LPAC::modifiesOp(AluOpcode) && DestReg != BaseReg) {
+      if (!LPAC::modifiesOp(AluOpcode) && DestReg != BaseReg &&
+          BaseReg != Lanai::SP && BaseReg != Lanai::FP) {
+        bool Merged = false;
         for (int Inc = 0; Inc <= 1; ++Inc) {
           MbbIterator AluIter =
               findClosestSuitableAluInstr(BB, MBBIter, Inc == 0);
@@ -380,14 +384,17 @@ bool LanaiMemAluCombinerImpl::combineMemAluInBasicBlock(MachineBasicBlock *BB) {
 
             ++NumLdStAluCombined;
             Modified = true;
+            Merged = true;
 
             // Erase the matching ALU instruction
             BB->erase(AluIter);
-            // Erase old load/store instruction
-            BB->erase(MBBIter++);
+            // Erase old load/store instruction and advance to next instruction
+            MBBIter = BB->erase(MBBIter);
             break;
           }
         }
+        if (Merged)
+          continue;
       }
     }
     if (MBBIter == End)

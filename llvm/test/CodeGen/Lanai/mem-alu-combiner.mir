@@ -1,0 +1,72 @@
+# RUN: llc -mtriple=lanai -passes="lanai-mem-alu-combiner,verify" %s -o - \
+# RUN:   | FileCheck %s
+
+--- |
+  target datalayout = "E-m:e-p:32:32-i64:64-a:0:32-n32-S64"
+  target triple = "lanai"
+
+  define void @store_postinc(ptr %p, i32 %v) { ret void }
+  define i32 @pre_add_nonzero_offset(ptr %p) { ret i32 0 }
+  define i32 @no_sp_merge() { ret i32 0 }
+  define i32 @no_fp_merge() { ret i32 0 }
+...
+---
+# Combining a store with a following pointer increment must preserve the
+# stored value register as a use (not a def) and add an implicit-def of the
+# updated base register so MachineVerifier succeeds.
+# CHECK-LABEL: name: store_postinc
+# CHECK:       SW_RI $r7, killed $r6, 4, 128, implicit-def $r6
+# CHECK-NEXT:  RET implicit $rca, implicit $r6
+name:            store_postinc
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $r6, $r7
+    SW_RI $r7, $r6, 0, 0 :: (store (s32) into %ir.p)
+    $r6 = ADD_I_LO $r6, 4
+    RET implicit $rca, implicit $r6
+...
+---
+# An ADD before a load with a matching non-zero offset accesses (base + 8),
+# not (base + 4), so it must not be merged into a single pre-increment load.
+# CHECK-LABEL: name: pre_add_nonzero_offset
+# CHECK:       NOP
+# CHECK-NEXT:  $r6 = ADD_I_LO $r6, 4
+# CHECK-NEXT:  $rv = LDW_RI $r6, 4, 0
+name:            pre_add_nonzero_offset
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $r6
+    NOP
+    $r6 = ADD_I_LO $r6, 4
+    $rv = LDW_RI $r6, 4, 0 :: (load (s32) from %ir.p)
+    RET implicit $rca, implicit $rv, implicit $r6
+...
+---
+# Do not combine memory operations whose base register is SP or FP.
+# CHECK-LABEL: name: no_sp_merge
+# CHECK:       $rv = LDW_RI $sp, 0, 0
+# CHECK-NEXT:  $sp = ADD_I_LO $sp, 4
+name:            no_sp_merge
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $sp
+    $rv = LDW_RI $sp, 0, 0 :: (load (s32))
+    $sp = ADD_I_LO $sp, 4
+    RET implicit $rca, implicit $rv
+...
+---
+# CHECK-LABEL: name: no_fp_merge
+# CHECK:       $rv = LDW_RI $fp, 0, 0
+# CHECK-NEXT:  $fp = ADD_I_LO $fp, 4
+name:            no_fp_merge
+tracksRegLiveness: true
+body:             |
+  bb.0:
+    liveins: $fp
+    $rv = LDW_RI $fp, 0, 0 :: (load (s32))
+    $fp = ADD_I_LO $fp, 4
+    RET implicit $rca, implicit $rv
+...
