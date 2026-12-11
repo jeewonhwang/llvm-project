@@ -45,7 +45,9 @@ LanaiSubtarget::LanaiSubtarget(const Triple &TargetTriple, StringRef Cpu,
                                const TargetOptions & /*Options*/,
                                CodeModel::Model /*CodeModel*/,
                                CodeGenOptLevel /*OptLevel*/)
-    : LanaiGenSubtargetInfo(TargetTriple, Cpu, /*TuneCPU*/ Cpu, FeatureString),
+    : LanaiGenSubtargetInfo(TargetTriple, Cpu.empty() ? "generic" : Cpu,
+                            /*TuneCPU*/ Cpu.empty() ? "generic" : Cpu,
+                            FeatureString),
       CLOpts(TM.getCLOpts()),
       InstrInfo(initializeSubtargetDependencies(Cpu, FeatureString)),
       FrameLowering(*this), TLInfo(TM, *this) {}
