@@ -221,6 +221,11 @@ void LanaiAsmPrinter::emitInstruction(const MachineInstr *MI) {
 // FIXME: could the overridden cases be handled in analyzeBranch?
 bool LanaiAsmPrinter::isBlockOnlyReachableByFallthrough(
     const MachineBasicBlock *MBB) const {
+  // Check default implementation. It also rejects blocks without a unique
+  // predecessor, so the predecessor may only be looked at afterwards.
+  if (!AsmPrinter::isBlockOnlyReachableByFallthrough(MBB))
+    return false;
+
   // The predecessor has to be immediately before this block.
   const MachineBasicBlock *Pred = *MBB->pred_begin();
 
@@ -230,9 +235,10 @@ bool LanaiAsmPrinter::isBlockOnlyReachableByFallthrough(
     if (isa<SwitchInst>(B->getTerminator()))
       return false;
 
-  // Check default implementation
-  if (!AsmPrinter::isBlockOnlyReachableByFallthrough(MBB))
-    return false;
+  // An empty predecessor (e.g. one whose only instruction was hoisted into a
+  // delay slot) can only fall through.
+  if (Pred->empty())
+    return true;
 
   // Otherwise, check the last instruction.
   // Check if the last terminator is an unconditional branch.
